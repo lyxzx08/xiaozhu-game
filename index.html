@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>小豬接珍奶｜Xiaozhu Bubble Tea Catch</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    min-height: 100vh;
+    font-family: "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+    background: linear-gradient(160deg, #fff1f2 0%, #ffedd5 55%, #fef9c3 100%);
+    color: #4a2c2a;
+    display: flex; flex-direction: column; align-items: center;
+    padding: 20px 14px 28px;
+  }
+  h1 { font-size: clamp(28px, 6vw, 42px); letter-spacing: .04em; }
+  .subtitle { margin: 6px 0 14px; color: #8a5a52; text-align: center; }
+  .hud {
+    width: min(560px, 100%);
+    display: flex; justify-content: space-between; gap: 8px;
+    margin-bottom: 10px; font-weight: 700;
+  }
+  .hud span {
+    background: rgba(255,255,255,.82); border: 2px solid #fecdd3;
+    border-radius: 999px; padding: 7px 13px; white-space: nowrap;
+  }
+  .stage {
+    position: relative; width: min(560px, 100%);
+    border-radius: 24px; overflow: hidden;
+    box-shadow: 0 18px 45px rgba(190, 90, 80, .25);
+    border: 3px solid rgba(255,255,255,.9);
+    background: linear-gradient(#bae6fd 0 68%, #bbf7d0 68% 100%);
+    touch-action: none;
+  }
+  canvas { display: block; width: 100%; height: auto; }
+  .overlay {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 14px;
+    background: rgba(255, 251, 235, .88); text-align: center; padding: 24px;
+  }
+  .overlay[hidden] { display: none; }
+  .overlay h2 { font-size: 30px; }
+  .overlay p { line-height: 1.7; max-width: 420px; }
+  button {
+    font: inherit; font-weight: 800; cursor: pointer;
+    border: 0; border-radius: 999px; padding: 12px 28px;
+    background: #f43f5e; color: #fff; font-size: 18px;
+    box-shadow: 0 8px 20px rgba(244, 63, 94, .35);
+  }
+  button:hover { background: #e11d48; }
+  button:active { transform: translateY(1px); }
+  .controls {
+    width: min(560px, 100%); margin-top: 14px; line-height: 1.8;
+    background: rgba(255,255,255,.75); border-radius: 16px; padding: 12px 16px;
+  }
+  kbd {
+    background: #fff; border: 1px solid #d6c2bd; border-bottom-width: 3px;
+    border-radius: 6px; padding: 1px 7px; font-family: inherit;
+  }
+</style>
+</head>
+<body>
+  <h1>🐷 小豬接珍奶</h1>
+  <p class="subtitle">接住珍珠奶茶和鳳梨酥，躲開辣椒炸彈！</p>
+
+  <div class="hud" aria-live="polite">
+    <span>⭐ 分數 <b id="score">0</b></span>
+    <span>❤️ 生命 <b id="lives">3</b></span>
+    <span>⏰ 時間 <b id="time">60</b> 秒</span>
+  </div>
+
+  <div class="stage" id="stage">
+    <canvas id="game" width="560" height="640" aria-label="小豬接珍奶遊戲畫面"></canvas>
+    <div class="overlay" id="overlay">
+      <h2 id="overlayTitle">準備好了嗎？</h2>
+      <p id="overlayText">
+        移動小豬接住 🧋 珍珠奶茶（+10 分）和 🍍 鳳梨酥（+20 分），<br>
+        躲開 🌶️ 辣椒炸彈，碰到會扣 1 顆愛心。<br>
+        60 秒內盡量拿高分，漏接美食不會扣命喔！
+      </p>
+      <button id="startBtn" type="button">開始遊戲</button>
+    </div>
+  </div>
+
+  <div class="controls">
+    <strong>玩法：</strong>
+    電腦用 <kbd>←</kbd> <kbd>→</kbd> 或 <kbd>A</kbd> <kbd>D</kbd> 移動，也可以用滑鼠移動；
+    手機用手指左右拖曳。按 <kbd>空白鍵</kbd> 可以開始／暫停／繼續。
+  </div>
+
+<script>
+"use strict";
+
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const stage = document.getElementById("stage");
+const overlay = document.getElementById("overlay");
+const overlayTitle = document.getElementById("overlayTitle");
+const overlayText = document.getElementById("overlayText");
+const startBtn = document.getElementById("startBtn");
+const scoreEl = document.getElementById("score");
+const livesEl = document.getElementById("lives");
+const timeEl = document.getElementById("time");
+
+const W = canvas.width;
+const H = canvas.height;
+const GAME_SECONDS = 60;
+
+const ITEM_TYPES = [
+  { emoji: "🧋", score: 10, weight: 0.52, label: "珍珠奶茶" },
+  { emoji: "🍍", score: 20, weight: 0.23, label: "鳳梨酥" },
+  { emoji: "🌶️", score: 0,  weight: 0.25, label: "辣椒炸彈", danger: true }
+];
+
+let state = "ready"; // ready | playing | paused | over
+let score = 0;
+let lives = 3;
+let timeLeft = GAME_SECONDS;
+let items = [];
+let popups = [];
+let spawnTimer = 0;
+let lastTimestamp = 0;
+let elapsed = 0;
+const keys = new Set();
+
+const pig = { x: W / 2, y: H - 78, width: 92, speed: 460 };
+
+function pickType() {
+  let r = Math.random();
+  for (const type of ITEM_TYPES) {
+    if (r < type.weight) return type;
+    r -= type.weight;
+  }
+  return ITEM_TYPES[0];
+}
+
+function spawnItem() {
+  const type = pickType();
+  const difficulty = 1 + elapsed / 45; // 越玩掉得越快
+  items.push({
+    ...type,
+    x: 36 + Math.random() * (W - 72),
+    y: -36,
+    size: 42,
+    speed: (150 + Math.random() * 110) * difficulty,
+    sway: Math.random() * Math.PI * 2
+  });
+}
+
+function updateHud() {
+  scoreEl.textContent = score;
+  livesEl.textContent = "❤️".repeat(Math.max(0, lives)) || "0";
+  timeEl.textContent = Math.ceil(Math.max(0, timeLeft));
+}
+
+function resetGame() {
+  score = 0;
+  lives = 3;
+  timeLeft = GAME_SECONDS;
+  elapsed = 0;
+  items = [];
+  popups = [];
+  spawnTimer = 0;
+  pig.x = W / 2;
+  updateHud();
+}
+
+function startGame() {
+  resetGame();
+  state = "playing";
+  overlay.hidden = true;
+  lastTimestamp = performance.now();
+  requestAnimationFrame(loop);
+}
+
+function endGame(reason) {
+  state = "over";
+  overlayTitle.textContent = reason === "time" ? "⏰ 時間到！" : "💔 愛心用完了";
+  overlayText.innerHTML =
+    "你的分數是 <strong>" + score + " 分</strong>。<br>" +
+    (score >= 300 ? "太厲害了，你是珍奶大師！🧋👑" :
+     score >= 180 ? "很棒，小豬吃得超開心！🐷" :
+     score >= 80  ? "不錯，再練一次會更高分！" :
+                    "沒關係，小豬陪你再試一次！");
+  startBtn.textContent = "再玩一次";
+  overlay.hidden = false;
+}
+
+function togglePause() {
+  if (state === "playing") {
+    state = "paused";
+    overlayTitle.textContent = "⏸️ 暫停中";
+    overlayText.textContent = "休息一下，準備好再繼續接珍奶。";
+    startBtn.textContent = "繼續遊戲";
+    overlay.hidden = false;
+  } else if (state === "paused") {
+    state = "playing";
+    overlay.hidden = true;
+    lastTimestamp = performance.now();
+    requestAnimationFrame(loop);
+  } else {
+    startGame();
+  }
+}
+
+startBtn.addEventListener("click", () => {
+  if (state === "paused") togglePause();
+  else startGame();
+});
+
+window.addEventListener("keydown", (event) => {
+  if (["ArrowLeft", "ArrowRight", " "].includes(event.key)) event.preventDefault();
+  if (event.key === " ") {
+    if (!event.repeat) togglePause();
+    return;
+  }
+  keys.add(event.key.toLowerCase());
+});
+window.addEventListener("keyup", (event) => keys.delete(event.key.toLowerCase()));
+
+function pointerMove(clientX) {
+  const rect = canvas.getBoundingClientRect();
+  pig.x = (clientX - rect.left) / rect.width * W;
+  clampPig();
+}
+stage.addEventListener("pointermove", (event) => {
+  if (state === "playing") pointerMove(event.clientX);
+});
+stage.addEventListener("pointerdown", (event) => {
+  if (state === "playing") pointerMove(event.clientX);
+});
+
+function clampPig() {
+  pig.x = Math.max(pig.width / 2, Math.min(W - pig.width / 2, pig.x));
+}
+
+function addPopup(x, y, text, color) {
+  popups.push({ x, y, text, color, life: 0.9 });
+}
+
+function update(dt) {
+  elapsed += dt;
+  timeLeft -= dt;
+  if (timeLeft <= 0) {
+    timeLeft = 0;
+    updateHud();
+    endGame("time");
+    return;
+  }
+
+  if (keys.has("arrowleft") || keys.has("a")) pig.x -= pig.speed * dt;
+  if (keys.has("arrowright") || keys.has("d")) pig.x += pig.speed * dt;
+  clampPig();
+
+  spawnTimer -= dt;
+  const spawnInterval = Math.max(0.42, 0.85 - elapsed * 0.006);
+  if (spawnTimer <= 0) {
+    spawnItem();
+    spawnTimer = spawnInterval;
+  }
+
+  const catchY = pig.y - 18;
+  items = items.filter((item) => {
+    item.y += item.speed * dt;
+    item.sway += dt * 3;
+    item.x += Math.sin(item.sway) * 18 * dt;
+
+    const caught =
+      item.y + item.size / 2 >= catchY &&
+      item.y - item.size / 2 <= pig.y + 30 &&
+      Math.abs(item.x - pig.x) <= pig.width / 2 + 8;
+
+    if (caught) {
+      if (item.danger) {
+        lives -= 1;
+        addPopup(item.x, catchY - 30, "辣！-1 ❤️", "#dc2626");
+        if (lives <= 0) {
+          updateHud();
+          endGame("lives");
+        }
+      } else {
+        score += item.score;
+        addPopup(item.x, catchY - 30, "+" + item.score, "#db2777");
+      }
+      updateHud();
+      return false;
+    }
+    return item.y < H + 50; // 漏接美食不扣命，直接消失
+  });
+
+  popups = popups.filter((popup) => {
+    popup.y -= 55 * dt;
+    popup.life -= dt;
+    return popup.life > 0;
+  });
+
+  updateHud();
+}
+
+function drawBackground() {
+  ctx.clearRect(0, 0, W, H);
+
+  // 太陽和雲
+  ctx.font = "52px serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("☀️", W - 62, 58);
+  ctx.font = "44px serif";
+  ctx.fillText("☁️", 78, 70);
+  ctx.fillText("☁️", 300, 48);
+
+  // 草地小花
+  ctx.font = "24px serif";
+  for (let x = 34; x < W; x += 72) {
+    ctx.fillText(x % 144 === 34 ? "🌸" : "🌼", x, H - 22);
+  }
+}
+
+function draw() {
+  drawBackground();
+
+  for (const item of items) {
+    ctx.font = item.size + "px serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(item.emoji, item.x, item.y);
+  }
+
+  // 籃子
+  ctx.font = "58px serif";
+  ctx.fillText("🧺", pig.x, pig.y + 22);
+  // 小豬
+  ctx.font = "72px serif";
+  ctx.fillText("🐷", pig.x, pig.y - 28);
+
+  ctx.font = "bold 26px 'PingFang TC', 'Microsoft JhengHei', sans-serif";
+  for (const popup of popups) {
+    ctx.globalAlpha = Math.max(0, Math.min(1, popup.life));
+    ctx.fillStyle = popup.color;
+    ctx.fillText(popup.text, popup.x, popup.y);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function loop(timestamp) {
+  if (state !== "playing") return;
+  const dt = Math.min(0.05, (timestamp - lastTimestamp) / 1000 || 0);
+  lastTimestamp = timestamp;
+  update(dt);
+  draw();
+  if (state === "playing") requestAnimationFrame(loop);
+}
+
+updateHud();
+draw();
+</script>
+</body>
+</html>
